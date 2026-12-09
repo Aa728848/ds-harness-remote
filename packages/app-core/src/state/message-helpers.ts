@@ -575,8 +575,10 @@ export function mergeReplyReasoning(items: ChatItem[]): ChatItem[] {
   return output
 }
 
+const VISIBLE_TEXT_RE = /[^\s\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/u
+
 function hasVisibleText(value: string): boolean {
-  return value.replace(/[\s\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/gu, '').length > 0
+  return value.length > 0 && VISIBLE_TEXT_RE.test(value)
 }
 
 function joinReasoning(parts: string[]): string {

@@ -271,10 +271,36 @@ function writeParsedBlocksCache(text: string, nodes: MarkdownNode[]): void {
 
 /**
  * Reference definitions can change earlier blocks, including when first added
- * in the tail. Their marker also covers indented/nested and multiline labels;
- * conservatively reparse the whole message whenever it occurs.
+ * in the tail. CommonMark link reference definitions must start a line (up to
+ * 3 leading spaces, or inside a blockquote/list prefix) with `[label]:`.
+ * Avoid falling back to O(L^2) full reparse on ordinary code/log `[INFO]:` or
+ * TypeScript/Rust index expressions while still catching indented/nested defs.
  */
-const LINK_REF_DEFINITION = /\]:/u
+const LINK_REF_DEFINITION = /^[ \t>*+-]{0,6}\[[^\]\n]+\]:/mu
+
+function hasUnbalancedMathDelimiter(text: string): boolean {
+  let dollarCount = 0
+  let pos = 0
+  while ((pos = text.indexOf('$$', pos)) !== -1) {
+    dollarCount += 1
+    pos += 2
+  }
+  if ((dollarCount & 1) === 1) return true
+  let openBracket = 0
+  let closeBracket = 0
+  pos = 0
+  while ((pos = text.indexOf('\\[', pos)) !== -1) {
+    openBracket += 1
+    pos += 2
+  }
+  if (openBracket === 0) return false
+  pos = 0
+  while ((pos = text.indexOf('\\]', pos)) !== -1) {
+    closeBracket += 1
+    pos += 2
+  }
+  return openBracket !== closeBracket
+}
 
 function lineStartsOf(text: string): number[] {
   const starts = [0]
@@ -306,8 +332,10 @@ function parseBlocks(cacheRef: { current: BlockParseCache | undefined }, text: s
   if (cache !== undefined && cache.tailStart >= 0 && cache.tailKey >= 0
     && text.length > cache.text.length && text.startsWith(cache.text)
     && !LINK_REF_DEFINITION.test(text)
-    // An unfinished display formula can span previously parsed paragraphs.
-    && !/\$\$|\\\[/u.test(text)) {
+    // An unfinished display formula can span previously parsed paragraphs,
+    // while already-closed display formulas before the tail do not affect new blocks.
+    && !hasUnbalancedMathDelimiter(cache.text)
+    && !/\$\$|\\\[/u.test(text.slice(cache.tailStart))) {
     const suffix = text.slice(cache.tailStart)
     const suffixNodes = markdownTree(parser.parse(suffix, {}), cache.tailKey)
     const nodes = [...cache.nodes.slice(0, -1), ...suffixNodes]
@@ -341,7 +369,7 @@ export function parseMarkdownBlocks(
   text: string,
   cacheRef: { current: BlockParseCache | undefined } = { current: undefined },
 ): MarkdownNode[] {
-  return parseBlocks(cacheRef, text.replace(/\r\n?/g, '\n'))
+  return parseBlocks(cacheRef, text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text)
 }
 
 /**

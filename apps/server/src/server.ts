@@ -177,10 +177,24 @@ export function createRemoteServer(config: Config) {
   const assets = readAssets()
   const sessions = new Map<string, number>()
   const limits = new Map<string, { count: number; until: number }>()
+  let lastLimitSweepAt = 0
+  function sweepLimits(now: number) {
+    for (const [k, v] of limits) if (v.until < now) limits.delete(k)
+    lastLimitSweepAt = now
+  }
   function rate(key: string, max: number) {
-    for (const [k, v] of limits) if (v.until < Date.now()) limits.delete(k)
+    const now = Date.now()
+    if (limits.size >= 4096 || now - lastLimitSweepAt >= 10_000) sweepLimits(now)
     let entry = limits.get(key)
-    if (!entry) { if (limits.size >= 4096) throw new ApiError('RATE_LIMITED', 429); entry = { count: 0, until: Date.now() + 60_000 }; limits.set(key, entry) }
+    if (entry && entry.until < now) { limits.delete(key); entry = undefined }
+    if (!entry) {
+      if (limits.size >= 4096) {
+        sweepLimits(now)
+        if (limits.size >= 4096) throw new ApiError('RATE_LIMITED', 429)
+      }
+      entry = { count: 0, until: now + 60_000 }
+      limits.set(key, entry)
+    }
     if (++entry.count > max) throw new ApiError('RATE_LIMITED', 429)
   }
   function token(req: IncomingMessage): string {
@@ -292,14 +306,19 @@ export function createRemoteServer(config: Config) {
     const accountDeviceMatch = /^\/api\/v1\/account\/devices\/([^/]+)$/.exec(path)
     if (method === 'PATCH' && accountDeviceMatch) {
       const targetId = accountDeviceMatch[1]!
-      if ((sessions.get(hash(token(req))) ?? 0) <= Date.now()) {
-        const source = deviceAuth(req)
-        if (source.descriptor.role !== 'client') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+      const authorizeRename = () => {
+        if ((sessions.get(hash(token(req))) ?? 0) <= Date.now()) {
+          const source = deviceAuth(req)
+          if (source.descriptor.role !== 'client') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+        }
+        // All registered devices in this store belong to the configured account.
+        if (store.get(targetId).descriptor.role !== 'host') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
       }
-      // All registered devices in this store belong to the configured account.
-      if (store.get(targetId).descriptor.role !== 'host') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+      authorizeRename()
       const { name } = z.object({ name: z.string().trim().min(1)
         .refine(value => Buffer.byteLength(value) <= MAX_DEVICE_NAME_LENGTH) }).parse(await body(req))
+      // Revalidate authorization after awaiting body to close logout/revocation TOCTOU.
+      authorizeRename()
       store.rename(targetId, name)
       json(res, 200, { name }); return
     }

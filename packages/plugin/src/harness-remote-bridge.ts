@@ -436,10 +436,22 @@ export class HarnessRemoteBridge {
       }
     }
     if (['settings/update', 'settings/replace', 'settings/mutate'].includes(params.endpoint)) {
-      const args = requestArgs(params.payload)
-      if (args.ns === 'ds-harness-remote' || args.ns === 'dsh-remote') {
-        throw new RpcError('PERMISSION_DENIED', 'Remote access settings can only be changed locally on the Host.')
+      const views = allRequestArgViews(params.payload)
+      const namespaces = new Set<string>()
+      for (const view of views) {
+        if (typeof view.ns === 'string') {
+          namespaces.add(view.ns)
+          if (view.ns === 'ds-harness-remote' || view.ns === 'dsh-remote') {
+            throw new RpcError('PERMISSION_DENIED', 'Remote access settings can only be changed locally on the Host.')
+          }
+        }
       }
+      if (namespaces.size > 1) {
+        throw new RpcError('INVALID_MESSAGE', 'Conflicting namespace aliases are not allowed in settings mutations.')
+      }
+    }
+    if (params.endpoint === '$events/result') {
+      assertSingleUseApprovalOutcome(params.payload)
     }
     await this.checkPluginManagement(params.endpoint, params.payload)
     const reservation = params.endpoint.startsWith('terminal/') ? this.terminal.check(params.endpoint, params.payload) : undefined
@@ -467,11 +479,33 @@ export class HarnessRemoteBridge {
       return { ok: true, value: await createHostChildDirectory(path, name) }
     }
     if (params.endpoint === 'workspace/create') {
+      const views = allRequestArgViews(params.payload)
+      const paths = new Set<string>()
+      for (const view of views) {
+        if (typeof view.path === 'string') paths.add(view.path)
+      }
+      if (paths.size > 1) {
+        throw new RpcError('INVALID_MESSAGE', 'Conflicting path aliases are not allowed in workspace/create.')
+      }
       const request = requestArgs(params.payload)
       const folder = typeof request.path === 'string' ? request.path : ''
       await ensureHostWorkspaceDirectory(folder)
     }
     if (params.endpoint === 'session/create') {
+      const views = allRequestArgViews(params.payload)
+      const cwds = new Set<string>()
+      for (const view of views) {
+        if (view.cwd !== undefined && view.cwd !== null) {
+          if (typeof view.cwd !== 'string') {
+            throw new RpcError('INVALID_MESSAGE', 'Invalid workspace cwd in session/create.')
+          }
+          cwds.add(view.cwd)
+          await assertAllowedWorkspacePath(view.cwd)
+        }
+      }
+      if (cwds.size > 1) {
+        throw new RpcError('INVALID_MESSAGE', 'Conflicting cwd aliases are not allowed in session/create.')
+      }
       const request = requestArgs(params.payload)
       const workspaceId = typeof request.workspaceId === 'string' ? request.workspaceId.trim() : ''
       const hasRawCwd = request.cwd !== undefined && request.cwd !== null
@@ -1649,7 +1683,9 @@ function isDshV022OrNewer(version: string | undefined): boolean {
 function isDshV02OrNewer(version: string | undefined): boolean {
   const match = /^(?:dsh-)?v?(\d+)\.(\d+)\.(\d+)(?:-|$)/u.exec(version?.trim() ?? '')
   if (match === null) return false
-  return Number(match[1]) === 0 && Number(match[2]) >= 2
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  return major > 0 || (major === 0 && minor >= 2)
 }
 
 function requiresWorkspaceChangePath(version: string | undefined): boolean {
@@ -1782,6 +1818,51 @@ async function resolveCanonicalWorkspaceTreePath(root: string, candidate: string
   const safeRel = canonicalRel === '' ? '.' : (process.platform === 'win32' ? canonicalRel.replaceAll('\\', '/') : canonicalRel)
   await canonicalRelativeInRoot(root, resolve(root, safeRel))
   return safeRel
+}
+
+const FORBIDDEN_PERSISTENT_APPROVAL_VALUES = new Set([
+  'allow_session',
+  'allow-session',
+  'allow_always',
+  'allow-always',
+  'always',
+  'always_allow',
+  'always-allow',
+  'session',
+])
+
+function allRequestArgViews(payload: unknown): Record<string, unknown>[] {
+  const root = record(payload)
+  const args = isRecord(root.args) ? root.args : root
+  const views: Record<string, unknown>[] = [args]
+  if (isRecord(args.request)) views.push(args.request)
+  if (isRecord(args._request)) views.push(args._request)
+  if (isRecord(root.args) && root !== args) views.push(root)
+  return views
+}
+
+function assertSingleUseApprovalOutcome(payload: unknown): void {
+  const inspect = (value: unknown, depth: number): void => {
+    if (depth > 4 || value === null || value === undefined) return
+    if (typeof value === 'string') {
+      if (FORBIDDEN_PERSISTENT_APPROVAL_VALUES.has(value.trim().toLowerCase())) {
+        throw new RpcError('PERMISSION_DENIED', 'Remote approvals only permit single-use allow or deny decisions.')
+      }
+      return
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) inspect(item, depth + 1)
+      return
+    }
+    if (isRecord(value)) {
+      for (const key of ['value', 'decision', 'choice', 'action', 'scope', 'mode', 'outcome', 'permission']) {
+        if (Object.hasOwn(value, key)) inspect(value[key], depth + 1)
+      }
+    }
+  }
+  for (const view of allRequestArgViews(payload)) {
+    if (Object.hasOwn(view, 'outcome')) inspect(view.outcome, 0)
+  }
 }
 
 function requestArgs(payload: unknown): Record<string, unknown> {

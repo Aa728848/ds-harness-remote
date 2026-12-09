@@ -1,8 +1,26 @@
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { accountDeviceDescriptorSchema, type AccountDeviceDescriptor } from '@dsh-remote/protocol'
+import {
+  accountDeviceDescriptorSchema,
+  MAX_DEVICE_NAME_LENGTH,
+  MAX_DEVICE_VERSION_LENGTH,
+  type AccountDeviceDescriptor,
+} from '@dsh-remote/protocol'
 import { z } from 'zod'
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  if (Buffer.byteLength(value, 'utf8') <= maxBytes) return value
+  let out = ''
+  let bytes = 0
+  for (const ch of value) {
+    const charBytes = Buffer.byteLength(ch, 'utf8')
+    if (bytes + charBytes > maxBytes) break
+    out += ch
+    bytes += charBytes
+  }
+  return out
+}
 
 export class ApiError extends Error {
   constructor(readonly code: string, readonly status = 400) { super(code) }
@@ -65,9 +83,25 @@ export class Store {
     }
     if (!old && this.list().length >= 256) throw new ApiError('RATE_LIMITED', 429)
     if (old) {
+      // Atomic re-registration: stage updated descriptor + token replacement and only commit
+      // and notify onInvalidate after save() succeeds, so failed issue() never destroys live credentials.
+      const prevDevice = old
+      const prevTokens = this.state.tokens
+      const cleanedTokens: Record<string, SavedToken> = {}
+      for (const [key, value] of Object.entries(this.state.tokens)) {
+        if (value.deviceId !== descriptor.deviceId) cleanedTokens[key] = value
+      }
       this.state.devices[descriptor.deviceId] = { descriptor, revoked: false, lastSeenAt: old.lastSeenAt }
-      this.invalidate(descriptor.deviceId)
-      return this.issue(descriptor.deviceId)
+      this.state.tokens = cleanedTokens
+      try {
+        const pair = this.issue(descriptor.deviceId)
+        this.onInvalidate(descriptor.deviceId)
+        return pair
+      } catch (error) {
+        this.state.devices[descriptor.deviceId] = prevDevice
+        this.state.tokens = prevTokens
+        throw error
+      }
     }
     this.state.devices[descriptor.deviceId] = { descriptor, revoked: false, lastSeenAt: 0 }
     try {
@@ -78,10 +112,29 @@ export class Store {
     }
   }
   private issue(deviceId: string, refreshTokenExpiresAt = Date.now() + 30 * 86400_000, previous?: { token: string; record: SavedToken }) {
+    const now = Date.now()
     const tokens = { ...this.state.tokens }
-    for (const [key, value] of Object.entries(tokens)) if (value.expires <= Date.now()) delete tokens[key]
+    for (const [key, value] of Object.entries(tokens)) if (value.expires <= now) delete tokens[key]
+    if (previous) {
+      // Bound retained consumed refresh tokens per device (keep the most recent 4 for
+      // diagnostics/recovery while preventing 30-day accumulation from exhausting 16,384 slots).
+      const prevHash = hash(previous.token)
+      const usedAncestors: Array<[string, SavedToken]> = []
+      for (const [key, value] of Object.entries(tokens)) {
+        if (key !== prevHash && value.kind === 'refresh' && value.deviceId === deviceId && value.used) {
+          usedAncestors.push([key, value])
+        }
+      }
+      if (usedAncestors.length >= 4) {
+        usedAncestors.sort((a, b) => (a[1].recovery?.accessExpires ?? a[1].expires) - (b[1].recovery?.accessExpires ?? b[1].expires))
+        const removeCount = usedAncestors.length - 3
+        for (let i = 0; i < removeCount; i += 1) {
+          delete tokens[usedAncestors[i]![0]]
+        }
+      }
+    }
     if (Object.keys(tokens).length + 2 > 16384) throw new ApiError('RATE_LIMITED', 429)
-    const accessTokenExpiresAt = Date.now() + 60 * 60_000
+    const accessTokenExpiresAt = now + 60 * 60_000
     const nonce = secret()
     const { accessToken, refreshToken } = previous
       ? successor(previous.token, nonce, deviceId)
@@ -133,14 +186,22 @@ export class Store {
   }
   revoke(id: string): void { this.get(id).revoked = true; this.invalidate(id) }
   rename(id: string, name: string): void {
-    this.get(id).descriptor.name = name
+    const bounded = truncateUtf8(name.trim(), MAX_DEVICE_NAME_LENGTH)
+    if (bounded.length === 0) throw new ApiError('INVALID_MESSAGE', 400)
+    this.get(id).descriptor.name = bounded
     this.save()
   }
   touch(id: string, clientVersion?: string, harnessVersion?: string): void {
     const d = this.get(id)
     d.lastSeenAt = Date.now()
-    if (clientVersion) d.descriptor.clientVersion = clientVersion.slice(0, 64)
-    if (d.descriptor.role === 'host' && harnessVersion) d.descriptor.harnessVersion = harnessVersion.slice(0, 64)
+    if (clientVersion) {
+      const bounded = truncateUtf8(clientVersion, MAX_DEVICE_VERSION_LENGTH)
+      if (bounded.length > 0) d.descriptor.clientVersion = bounded
+    }
+    if (d.descriptor.role === 'host' && harnessVersion) {
+      const bounded = truncateUtf8(harnessVersion, MAX_DEVICE_VERSION_LENGTH)
+      if (bounded.length > 0) d.descriptor.harnessVersion = bounded
+    }
     this.save()
   }
 }
