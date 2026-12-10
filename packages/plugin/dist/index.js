@@ -91737,6 +91737,7 @@ var STATUS_STREAM_PATH = `${CONTROL_RPC_PREFIX}/${STATUS_STREAM_ENDPOINT}`;
 var ENDPOINT_SEGMENT_PATTERN = /^[A-Za-z0-9_$.-]+$/;
 var INVALID_REQUEST_RPC_ID = "invalid-request";
 var MAX_CONTROL_ROUTE_BODY_BYTES = 1024 * 1024;
+var MAX_PLUGIN_ROUTE_BODY_BYTES = 257 * 1024 * 1024;
 var ControlRouteBodyTooLargeError = class extends Error {
   constructor() {
     super("control request body too large");
@@ -91793,7 +91794,7 @@ async function handleControlRequest(connection, handler, req, res, statusStream,
   }
   let body;
   try {
-    body = await readJsonBody(req);
+    body = await readJsonBody(req, endpoint === "plugin.route" ? MAX_PLUGIN_ROUTE_BODY_BYTES : MAX_CONTROL_ROUTE_BODY_BYTES);
   } catch (error62) {
     if (error62 instanceof ControlRouteBodyTooLargeError) {
       writeText(res, 413, "body too large");
@@ -91839,13 +91840,13 @@ function contentType(headers) {
   const value = Array.isArray(raw) ? raw[0] : raw;
   return value?.split(";", 1)[0]?.trim().toLowerCase();
 }
-async function readJsonBody(req) {
+async function readJsonBody(req, maxBytes2) {
   const chunks = [];
   let totalBytes = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += buf.byteLength;
-    if (totalBytes > MAX_CONTROL_ROUTE_BODY_BYTES) {
+    if (totalBytes > maxBytes2) {
       throw new ControlRouteBodyTooLargeError();
     }
     chunks.push(buf);
