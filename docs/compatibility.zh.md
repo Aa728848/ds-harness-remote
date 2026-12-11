@@ -5,13 +5,13 @@
 | 组件 | 范围 |
 | --- | --- |
 | Remote | 见[源码版本](../package.json)、[Android versionCode](../apps/android/app.json) 与 [iOS buildNumber](../apps/ios/app.json) |
-| Harness 开发基线 | 0.2.3-alpha.3，Node.js `^24.22.3 || >=26.13.1` |
-| 旧 Harness | 保留 0.2.2 RC、0.2.1-rc.5、0.2.0-rc.2 / rc.1 的官方 Typert / Session V3 路径 |
-| peer range | 接纳 0.2.1 / 0.2.2 / 0.2.3 预发布及正式版；范围接纳不等于每个版本均有运行时验收 |
+| Harness 开发基线 | 0.3.0-alpha.1，Node.js `^24.22.3 || >=26.13.1` |
+| 旧 Harness | 保留 0.2.x 的官方 Typert / Session V3 路径 |
+| peer range | 接纳 0.2.1 / 0.2.2 / 0.2.3 / 0.3.0 预发布及正式版；范围接纳不等于每个版本均有运行时验收 |
 | TUI | 同版本独立 `ds-harness-remote-tui` 组合包；已验证 dsh-TUI 0.20.1 + Harness 0.2.2-rc.1 的 Android 核心 Relay 链路 |
 | DS-Bot | 固定路由对齐 0.4.6（含 <0.4.6 旧版兼容端点）；0.4.5+ 主机的后台任务端点返回 `bot/unsupported`；覆盖命名接口不代表所有接口均完成手机端到端验证 |
 
-Harness 0.2.3-alpha.3 的 Web 和 Desktop 使用 React 19，Remote 复用 Harness 提供的 React 和插槽注册表。上表的跨设备 Relay 验收使用 0.2.2-rc.1。
+Harness 0.3.0-alpha.1 的 Web 和 Desktop 使用 React 19，Remote 复用 Harness 提供的 React 和插槽注册表。上表的跨设备 Relay 验收使用 0.2.2-rc.1。
 
 上传钩子在尚未探测到远程模式时遇到状态路由返回 HTTP 404 或 405，会将原请求交还本地上传实现。探测到远程模式后，control 失败会中止上传，直到明确切回本地模式。已发起的远程上传不会在本地重放。
 

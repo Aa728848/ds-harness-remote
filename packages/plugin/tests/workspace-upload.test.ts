@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, readdir, rename, rm, symlink, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SafeLogger } from '../src/logging.js'
 import { createRpcRequest } from '@dsh-remote/protocol'
@@ -137,9 +137,9 @@ it('leaves existing upload temporary files untouched', async () => {
   hosts.push(host)
   const p = request('new', 1)
   await host.call('workspace.upload.open', p)
-  expect(await readdir(root)).toContain(existing.split('/').at(-1))
+  expect(await readdir(root)).toContain(basename(existing))
   await host.call('workspace.upload.abort', scope(p))
-  expect(await readdir(root)).toEqual([existing.split('/').at(-1)])
+  expect(await readdir(root)).toEqual([basename(existing)])
 })
 async function put(host: WorkspaceUploadHost, p = request(), bytes = Buffer.from([0, 255, 12])) {
   await host.call('workspace.upload.open', p)
@@ -325,6 +325,11 @@ describe('workspace-root upload authority and lifecycle', () => {
     const { root, host } = await setup()
     const p = request()
     await host.call('workspace.upload.open', p)
+    if (process.platform === 'win32') {
+      // Keep the logical upload open while releasing the OS lock on its temporary file.
+      const active = (host as unknown as { uploads: Map<string, { handle: { close(): Promise<void> } }> }).uploads.get(p.uploadId)
+      await active?.handle.close()
+    }
     const moved = `${root}-moved`
     directories.push(moved)
     await rename(root, moved)

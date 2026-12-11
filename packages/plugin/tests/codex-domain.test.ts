@@ -333,7 +333,7 @@ describe('CodexRemoteDomain', () => {
               crumbs: [{ name: 'allowed', path: root, hidden: false }],
               entries: expect.arrayContaining([
                 { name: 'child', path: child, hidden: false },
-                { name: '.hidden', path: hidden, hidden: true },
+                { name: '.hidden', path: hidden, hidden: process.platform !== 'win32' },
               ]),
               truncated: false,
             })
@@ -1109,10 +1109,10 @@ describe('CodexRemoteDomain', () => {
         excludeSlashTmp: false,
       },
     })
-    expect(isRecord(enforcedTurn) && typeof enforcedTurn.cwd === 'string' && enforcedTurn.cwd.endsWith('/allowed')).toBe(true)
+    expect(isRecord(enforcedTurn) && enforcedTurn.cwd === root).toBe(true)
     expect(isRecord(enforcedTurn) && isRecord(enforcedTurn.sandboxPolicy)
       ? enforcedTurn.sandboxPolicy.writableRoots
-      : undefined).toEqual(isRecord(enforcedTurn) ? [enforcedTurn.cwd] : undefined)
+      : undefined).toEqual([root])
     await expect(peerTwo.call({
       method: 'turn/start',
       params: { threadId: 'allowed-thread', input: [{ type: 'text', text: 'Compete' }] },

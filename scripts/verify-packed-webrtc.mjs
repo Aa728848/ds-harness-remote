@@ -27,7 +27,7 @@ function collectJsFiles(directory) {
   return results.sort()
 }
 function run(command, args, cwd) {
-  return execFileSync(command, args, { cwd, encoding: 'utf8', timeout: 180_000, stdio: ['ignore', 'pipe', 'pipe'] })
+  return execFileSync(command, args, { cwd, encoding: 'utf8', timeout: 180_000, stdio: ['ignore', 'pipe', 'pipe'], shell: process.platform === 'win32' && command === npm })
 }
 function inside(path, directory) {
   // Resolved dependency files are physical paths. Canonicalize the boundary

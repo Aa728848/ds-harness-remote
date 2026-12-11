@@ -39,7 +39,14 @@ async function waitFor<T>(promise: Promise<T>, timeoutMs = 15_000): Promise<T> {
   return await Promise.race([promise, new Promise<T>((_, reject) => setTimeout(() => reject(new Error('E2E timeout')), timeoutMs))])
 }
 
-function logger(): SafeLogger { return new SafeLogger(() => undefined, 'error') }
+function logger(): SafeLogger {
+  return new SafeLogger({
+    debug() {},
+    info() {},
+    warn() {},
+    error() {},
+  }, 'error')
+}
 
 describe('Remote cross-version transport E2E', () => {
   const cleanups: Array<() => Promise<void>> = []
@@ -58,7 +65,14 @@ describe('Remote cross-version transport E2E', () => {
       publicUrl: baseUrl,
       logLevel: 'error',
     })
-    await new Promise<void>((resolve, reject) => server.server.listen(port, '127.0.0.1', error => error ? reject(error) : resolve()))
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error) => reject(error)
+      server.server.once('error', onError)
+      server.server.listen(port, '127.0.0.1', () => {
+        server.server.off('error', onError)
+        resolve()
+      })
+    })
     cleanups.push(async () => { await server.close() })
 
     const hostDir = join(root, 'host')
@@ -151,7 +165,8 @@ describe('Remote cross-version transport E2E', () => {
       preferredTransports: ['relay'],
     })
     // This is the App's real transport core under Node, not the App UI/device tier.
-    const { SecureTransport } = await import('../../app-core/src/services/secure-transport.js')
+    const appCoreSecureTransport = '../../app-core/src/services/secure-transport.js'
+    const { SecureTransport } = await import(appCoreSecureTransport)
     const appSecure = new SecureTransport(appTransport, { ...appIdentity, platform: 'android' }, {
       deviceId: hostPeer.deviceId,
       name: hostPeer.name,
